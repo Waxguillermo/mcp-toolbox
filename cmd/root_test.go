@@ -442,6 +442,36 @@ func TestConfigFolderFlag(t *testing.T) {
 	}
 }
 
+func TestRecursiveConfigFolderFlag(t *testing.T) {
+	tcs := []struct {
+		desc string
+		args []string
+		want string
+	}{
+		{
+			desc: "no value",
+			args: []string{},
+			want: "",
+		},
+		{
+			desc: "recursive folder set",
+			args: []string{"--recursive-config-folder", "test-folder"},
+			want: "test-folder",
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.desc, func(t *testing.T) {
+			_, opts, _, err := invokeCommand(tc.args)
+			if err != nil {
+				t.Fatalf("unexpected error invoking command: %s", err)
+			}
+			if opts.RecursiveConfigFolder != tc.want {
+				t.Fatalf("got %v, want %v", opts.RecursiveConfigFolder, tc.want)
+			}
+		})
+	}
+}
+
 func TestPrebuiltFlag(t *testing.T) {
 	tcs := []struct {
 		desc string
@@ -566,13 +596,14 @@ func TestResolveWatcherInputs(t *testing.T) {
 		t.Fatalf("unable to get the working directory: %v", err)
 	}
 	tcs := []struct {
-		description      string
-		toolsFile        string
-		toolsFiles       []string
-		toolsFolder      string
-		allowlistFile    string
-		wantWatchDirs    map[string]bool
-		wantWatchedFiles map[string]bool
+		description          string
+		toolsFile            string
+		toolsFiles           []string
+		toolsFolder          string
+		recursiveToolsFolder string
+		allowlistFile        string
+		wantWatchDirs        map[string]bool
+		wantWatchedFiles     map[string]bool
 	}{
 		{
 			description:      "single config",
@@ -684,7 +715,7 @@ func TestResolveWatcherInputs(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.description, func(t *testing.T) {
-			gotWatchDirs, gotWatchedFiles := resolveWatcherInputs(tc.toolsFile, tc.toolsFiles, tc.toolsFolder, tc.allowlistFile)
+			gotWatchDirs, gotWatchedFiles := resolveWatcherInputs(tc.toolsFile, tc.toolsFiles, tc.toolsFolder, tc.recursiveToolsFolder, tc.allowlistFile)
 
 			normalizedGotWatchDirs := normalizeFilepaths(gotWatchDirs)
 			normalizedGotWatchedFiles := normalizeFilepaths(gotWatchedFiles)
@@ -697,6 +728,32 @@ func TestResolveWatcherInputs(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("recursive config folder watches root and nested subdirectories", func(t *testing.T) {
+		root := resolvedTempDir(t)
+		sub1 := filepath.Join(root, "sub1")
+		nested := filepath.Join(sub1, "nested")
+		sub2 := filepath.Join(root, "sub2")
+		for _, dir := range []string{nested, sub2} {
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatalf("failed to create dir %s: %v", dir, err)
+			}
+		}
+
+		gotWatchDirs, gotWatchedFiles := resolveWatcherInputs("", nil, "", root, "")
+		wantDirs := map[string]bool{
+			filepath.ToSlash(root):   true,
+			filepath.ToSlash(sub1):   true,
+			filepath.ToSlash(nested): true,
+			filepath.ToSlash(sub2):   true,
+		}
+		if diff := cmp.Diff(wantDirs, normalizeFilepaths(gotWatchDirs)); diff != "" {
+			t.Errorf("incorrect recursive watchDirs: diff %v", diff)
+		}
+		if len(gotWatchedFiles) != 0 {
+			t.Errorf("expected empty watchedFiles for recursive folder, got %v", gotWatchedFiles)
+		}
+	})
 }
 
 // helper function for testing file detection in dynamic reloading
@@ -950,12 +1007,22 @@ func TestMutuallyExclusiveFlags(t *testing.T) {
 		{
 			desc:      "--config and --configs",
 			args:      []string{"--config", "my.yaml", "--configs", "a.yaml,b.yaml"},
-			errString: "if any flags in the group [config configs config-folder tools-file tools-files tools-folder] are set none of the others can be; [config configs] were all set",
+			errString: "if any flags in the group [config configs config-folder recursive-config-folder tools-file tools-files tools-folder] are set none of the others can be; [config configs] were all set",
 		},
 		{
 			desc:      "--config-folder and --configs",
 			args:      []string{"--config-folder", "./", "--configs", "a.yaml,b.yaml"},
-			errString: "if any flags in the group [config configs config-folder tools-file tools-files tools-folder] are set none of the others can be; [config-folder configs] were all set",
+			errString: "if any flags in the group [config configs config-folder recursive-config-folder tools-file tools-files tools-folder] are set none of the others can be; [config-folder configs] were all set",
+		},
+		{
+			desc:      "--recursive-config-folder and --config",
+			args:      []string{"--recursive-config-folder", "./", "--config", "my.yaml"},
+			errString: "if any flags in the group [config configs config-folder recursive-config-folder tools-file tools-files tools-folder] are set none of the others can be; [config recursive-config-folder] were all set",
+		},
+		{
+			desc:      "--recursive-config-folder and --config-folder",
+			args:      []string{"--recursive-config-folder", "./", "--config-folder", "./"},
+			errString: "if any flags in the group [config configs config-folder recursive-config-folder tools-file tools-files tools-folder] are set none of the others can be; [config-folder recursive-config-folder] were all set",
 		},
 		{
 			desc:      "--allowlist-file without --prebuilt",
@@ -991,6 +1058,11 @@ func TestMutuallyExclusiveFlags(t *testing.T) {
 			desc:      "--allowlist-file with --config-folder and --prebuilt",
 			args:      []string{"--prebuilt", "sqlite", "--allowlist-file", "allowlist.yaml", "--config-folder", "./"},
 			errString: "if any flags in the group [allowlist-file config-folder] are set none of the others can be; [allowlist-file config-folder] were all set",
+		},
+		{
+			desc:      "--allowlist-file with --recursive-config-folder and --prebuilt",
+			args:      []string{"--prebuilt", "sqlite", "--allowlist-file", "allowlist.yaml", "--recursive-config-folder", "./"},
+			errString: "if any flags in the group [allowlist-file recursive-config-folder] are set none of the others can be; [allowlist-file recursive-config-folder] were all set",
 		},
 		{
 			desc:      "--allowlist-file with deprecated --tools-file and --prebuilt",
@@ -1064,6 +1136,152 @@ func TestFileLoadingErrors(t *testing.T) {
 			t.Errorf("expected error about accessing folder, but got: %v", err)
 		}
 	})
+
+	t.Run("non-existent recursive-config-folder", func(t *testing.T) {
+		buf := new(bytes.Buffer)
+		opts := internal.NewToolboxOptions(internal.WithIOStreams(buf, buf))
+		cmd := NewCommand(opts)
+		nonExistentFolder := filepath.Join(t.TempDir(), "non-existent-recursive-folder")
+		cmd.SetArgs([]string{"--recursive-config-folder", nonExistentFolder})
+
+		err := cmd.Execute()
+		if err == nil {
+			t.Fatal("expected an error for non-existent folder but got none")
+		}
+		if !strings.Contains(err.Error(), "unable to access config folder") {
+			t.Errorf("expected error about accessing folder, but got: %v", err)
+		}
+	})
+}
+
+func TestScanWatchedFilesRecursive(t *testing.T) {
+	root := t.TempDir()
+	nestedDir := filepath.Join(root, "nested")
+	if err := os.MkdirAll(nestedDir, 0755); err != nil {
+		t.Fatalf("failed to create nested dir: %v", err)
+	}
+
+	rootFile := filepath.Join(root, "sources.yaml")
+	nestedFile := filepath.Join(nestedDir, "tools.yml")
+	ignoredFile := filepath.Join(nestedDir, "readme.txt")
+	writeTestFile(t, rootFile, "root")
+	writeTestFile(t, nestedFile, "nested")
+	writeTestFile(t, ignoredFile, "ignored")
+
+	lastSeen := make(map[string]time.Time)
+	files, changed, err := scanWatchedFiles(true, true, root, nil, lastSeen)
+	if err != nil {
+		t.Fatalf("scanWatchedFiles recursive failed: %v", err)
+	}
+	if !changed {
+		t.Errorf("expected initial recursive scan to report changed=true")
+	}
+	wantFiles := map[string]bool{
+		rootFile:   true,
+		nestedFile: true,
+	}
+	if diff := cmp.Diff(wantFiles, files); diff != "" {
+		t.Errorf("recursive scan files mismatch (-want +got):\n%s", diff)
+	}
+
+	// Second scan without modifications should report no change.
+	_, changed, err = scanWatchedFiles(true, true, root, nil, lastSeen)
+	if err != nil {
+		t.Fatalf("second scanWatchedFiles failed: %v", err)
+	}
+	if changed {
+		t.Errorf("expected unchanged recursive scan to report changed=false")
+	}
+
+	// Advance mtime on nested file to verify recursive change detection.
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(nestedFile, future, future); err != nil {
+		t.Fatalf("failed to update mtime: %v", err)
+	}
+	_, changed, err = scanWatchedFiles(true, true, root, nil, lastSeen)
+	if err != nil {
+		t.Fatalf("third scanWatchedFiles failed: %v", err)
+	}
+	if !changed {
+		t.Errorf("expected recursive scan to detect nested file modification")
+	}
+
+	// Non-recursive scan must only see top-level files.
+	flatLastSeen := make(map[string]time.Time)
+	flatFiles, _, err := scanWatchedFiles(true, false, root, nil, flatLastSeen)
+	if err != nil {
+		t.Fatalf("flat scanWatchedFiles failed: %v", err)
+	}
+	if diff := cmp.Diff(map[string]bool{rootFile: true}, flatFiles); diff != "" {
+		t.Errorf("flat scan should not include nested files (-want +got):\n%s", diff)
+	}
+}
+
+func TestRecursiveConfigFolderDynamicReload(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	rootDir := resolvedTempDir(t)
+	subDir := filepath.Join(rootDir, "team-a")
+	if err := os.MkdirAll(subDir, 0755); err != nil {
+		t.Fatalf("failed to create subdirectory: %v", err)
+	}
+
+	writeTestFile(t, filepath.Join(rootDir, "sources.yaml"), `
+kind: source
+name: my-http
+type: http
+baseUrl: http://example.com
+`)
+	toolAFile := filepath.Join(subDir, "tool_a.yaml")
+	writeTestFile(t, toolAFile, `
+kind: tool
+name: tool_a
+type: http
+source: my-http
+method: GET
+path: /a
+description: "Initial tool A"
+`)
+
+	buf, cmdErr := startCommand(ctx, "--recursive-config-folder", rootDir, "--log-level", "debug")
+
+	waitForCount(ctx, t, buf, "Initialized 1 tools: tool_a", 1)
+	waitForCount(ctx, t, buf, "Server ready to serve!", 1)
+
+	// Modify an existing YAML file in a nested subdirectory.
+	writeTestFile(t, toolAFile, `
+kind: tool
+name: tool_a_v2
+type: http
+source: my-http
+method: GET
+path: /a2
+description: "Updated tool A"
+`)
+	waitForCount(ctx, t, buf, "Initialized 1 tools: tool_a_v2", 1)
+
+	// Create a new subdirectory and add a YAML file inside it to verify dynamic subdir watching.
+	newSubDir := filepath.Join(rootDir, "team-b")
+	if err := os.MkdirAll(newSubDir, 0755); err != nil {
+		t.Fatalf("failed to create new subdirectory: %v", err)
+	}
+	waitForCount(ctx, t, buf, fmt.Sprintf("Added directory %s to watcher.", newSubDir), 1)
+	writeTestFile(t, filepath.Join(newSubDir, "tool_b.yml"), `
+kind: tool
+name: tool_b
+type: http
+source: my-http
+method: GET
+path: /b
+description: "New tool B"
+`)
+	waitForCount(ctx, t, buf, "Initialized 2 tools:", 1)
+
+	cancel()
+	if err := <-cmdErr; err != nil && err != context.Canceled {
+		t.Fatalf("unexpected error: %v; output:\n%s", err, buf.String())
+	}
 }
 
 func TestPrebuiltAndCustomTools(t *testing.T) {

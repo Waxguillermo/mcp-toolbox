@@ -3370,3 +3370,67 @@ authServices:
 		t.Fatalf("expected error containing %q, got: %v", want, err)
 	}
 }
+
+func TestGetPathsFromRecursiveConfigFolder(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("discovers nested yaml and yml files in deterministic order", func(t *testing.T) {
+		root := t.TempDir()
+		subA := filepath.Join(root, "tools-a")
+		subBNested := filepath.Join(root, "tools-b", "nested")
+		emptyDir := filepath.Join(root, "empty")
+		for _, dir := range []string{subA, subBNested, emptyDir} {
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatalf("failed to create dir %s: %v", dir, err)
+			}
+		}
+
+		rootYAML := filepath.Join(root, "sources.yaml")
+		subAYML := filepath.Join(subA, "tool-a.yml")
+		nestedYAML := filepath.Join(subBNested, "tool-b.yaml")
+		ignoredTXT := filepath.Join(subA, "notes.txt")
+		ignoredJSON := filepath.Join(root, "config.json")
+		for _, f := range []string{rootYAML, subAYML, nestedYAML, ignoredTXT, ignoredJSON} {
+			if err := os.WriteFile(f, []byte("test"), 0644); err != nil {
+				t.Fatalf("failed to write %s: %v", f, err)
+			}
+		}
+
+		gotRecursive, err := GetPathsFromRecursiveConfigFolder(ctx, root)
+		if err != nil {
+			t.Fatalf("GetPathsFromRecursiveConfigFolder failed: %v", err)
+		}
+		wantRecursive := []string{rootYAML, subAYML, nestedYAML}
+		if diff := cmp.Diff(wantRecursive, gotRecursive); diff != "" {
+			t.Errorf("GetPathsFromRecursiveConfigFolder mismatch (-want +got):\n%s", diff)
+		}
+
+		// Verify flat GetPathsFromConfigFolder remains non-recursive.
+		gotFlat, err := GetPathsFromConfigFolder(ctx, root)
+		if err != nil {
+			t.Fatalf("GetPathsFromConfigFolder failed: %v", err)
+		}
+		wantFlat := []string{rootYAML}
+		if diff := cmp.Diff(wantFlat, gotFlat); diff != "" {
+			t.Errorf("GetPathsFromConfigFolder should stay flat (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("non-existent folder returns error", func(t *testing.T) {
+		_, err := GetPathsFromRecursiveConfigFolder(ctx, filepath.Join(t.TempDir(), "does-not-exist"))
+		if err == nil || !strings.Contains(err.Error(), "unable to access config folder") {
+			t.Fatalf("expected error containing 'unable to access config folder', got: %v", err)
+		}
+	})
+
+	t.Run("file path instead of directory returns error", func(t *testing.T) {
+		filePath := filepath.Join(t.TempDir(), "tools.yaml")
+		if err := os.WriteFile(filePath, []byte("test"), 0644); err != nil {
+			t.Fatalf("failed to write file: %v", err)
+		}
+		_, err := GetPathsFromRecursiveConfigFolder(ctx, filePath)
+		if err == nil || !strings.Contains(err.Error(), "is not a directory") {
+			t.Fatalf("expected error containing 'is not a directory', got: %v", err)
+		}
+	})
+}

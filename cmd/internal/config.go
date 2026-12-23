@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -615,5 +616,32 @@ func GetPathsFromConfigFolder(ctx context.Context, folderPath string) ([]string,
 
 	// Combine both file lists
 	allFiles := append(yamlFiles, ymlFiles...)
+	return allFiles, nil
+}
+
+// GetPathsFromRecursiveConfigFolder recursively finds all .yaml and .yml files
+// under folderPath in deterministic lexical order.
+func GetPathsFromRecursiveConfigFolder(ctx context.Context, folderPath string) ([]string, error) {
+	info, err := os.Stat(folderPath)
+	if err != nil {
+		return nil, fmt.Errorf("unable to access config folder at %q: %w", folderPath, err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("path %q is not a directory", folderPath)
+	}
+
+	var allFiles []string
+	err = filepath.WalkDir(folderPath, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if !d.IsDir() && (strings.HasSuffix(d.Name(), ".yaml") || strings.HasSuffix(d.Name(), ".yml")) {
+			allFiles = append(allFiles, path)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("error walking config folder %q: %w", folderPath, err)
+	}
 	return allFiles, nil
 }

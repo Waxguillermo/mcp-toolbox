@@ -19,6 +19,7 @@ import (
 	_ "embed"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -121,8 +122,8 @@ func NewCommand(opts *internal.ToolboxOptions) *cobra.Command {
 	flags.BoolVar(&opts.Cfg.DisableReload, "disable-reload", false, "Disables dynamic reloading of tools file.")
 	flags.BoolVar(&opts.Cfg.IgnoreUnknownTools, "ignore-unknown-tools", false, "Log warnings and skip unknown/unsupported tool types instead of failing to start.")
 	flags.IntVar(&opts.Cfg.PollInterval, "poll-interval", 0, "Specifies the polling frequency (seconds) for configuration file updates.")
-	flags.StringVar(&opts.AllowlistFile, "allowlist-file", "", "File path listing the tools to load from --prebuilt configurations. Tools that are not listed are not loaded, and groups are narrowed to the listed tools. The file is reloaded on change. Requires --prebuilt and cannot be used with --config, --configs, or --config-folder.")
-	for _, flag := range []string{"config", "configs", "config-folder", "tools-file", "tools-files", "tools-folder"} {
+	flags.StringVar(&opts.AllowlistFile, "allowlist-file", "", "File path listing the tools to load from --prebuilt configurations. Tools that are not listed are not loaded, and groups are narrowed to the listed tools. The file is reloaded on change. Requires --prebuilt and cannot be used with --config, --configs, --config-folder, or --recursive-config-folder.")
+	for _, flag := range []string{"config", "configs", "config-folder", "recursive-config-folder", "tools-file", "tools-files", "tools-folder"} {
 		cmd.MarkFlagsMutuallyExclusive("allowlist-file", flag)
 	}
 	// wrap RunE command so that we have access to original Command object
@@ -194,21 +195,41 @@ func checkModTime(path string, mTime time.Time, lastSeen map[string]time.Time) b
 }
 
 // Helper to scan watched files and check their modification times in polling system
-func scanWatchedFiles(watchingFolder bool, folderToWatch string, watchedFiles map[string]bool, lastSeen map[string]time.Time) (map[string]bool, bool, error) {
+func scanWatchedFiles(watchingFolder bool, recursive bool, folderToWatch string, watchedFiles map[string]bool, lastSeen map[string]time.Time) (map[string]bool, bool, error) {
 	changed := false
 	currentDiskFiles := make(map[string]bool)
 	if watchingFolder {
-		files, err := os.ReadDir(folderToWatch)
-		if err != nil {
-			return nil, changed, fmt.Errorf("error reading config folder %w", err)
-		}
-		for _, f := range files {
-			if !f.IsDir() && (strings.HasSuffix(f.Name(), ".yaml") || strings.HasSuffix(f.Name(), ".yml")) {
-				fullPath := filepath.Join(folderToWatch, f.Name())
-				currentDiskFiles[fullPath] = true
-				if info, err := f.Info(); err == nil {
-					if checkModTime(fullPath, info.ModTime(), lastSeen) {
-						changed = true
+		if recursive {
+			err := filepath.WalkDir(folderToWatch, func(path string, d fs.DirEntry, walkErr error) error {
+				if walkErr != nil {
+					return walkErr
+				}
+				if !d.IsDir() && (strings.HasSuffix(d.Name(), ".yaml") || strings.HasSuffix(d.Name(), ".yml")) {
+					currentDiskFiles[path] = true
+					if info, err := d.Info(); err == nil {
+						if checkModTime(path, info.ModTime(), lastSeen) {
+							changed = true
+						}
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				return nil, changed, fmt.Errorf("error walking config folder %w", err)
+			}
+		} else {
+			files, err := os.ReadDir(folderToWatch)
+			if err != nil {
+				return nil, changed, fmt.Errorf("error reading config folder %w", err)
+			}
+			for _, f := range files {
+				if !f.IsDir() && (strings.HasSuffix(f.Name(), ".yaml") || strings.HasSuffix(f.Name(), ".yml")) {
+					fullPath := filepath.Join(folderToWatch, f.Name())
+					currentDiskFiles[fullPath] = true
+					if info, err := f.Info(); err == nil {
+						if checkModTime(fullPath, info.ModTime(), lastSeen) {
+							changed = true
+						}
 					}
 				}
 			}
@@ -242,21 +263,26 @@ func watchChanges(ctx context.Context, watchDirs map[string]bool, watchedFiles m
 	defer w.Close()
 
 	watchingFolder := false
+	watchingRecursive := opts.RecursiveConfigFolder != ""
 	var folderToWatch string
 
 	// if watchedFiles is empty, indicates that user passed entire folder instead
 	if len(watchedFiles) == 0 {
 		watchingFolder = true
 
-		// validate that watchDirs only has single element
-		if len(watchDirs) > 1 {
-			logger.WarnContext(ctx, "error setting watcher, expected single config folder if no file(s) are defined.")
-			return
-		}
+		if watchingRecursive {
+			folderToWatch = absPath(opts.RecursiveConfigFolder)
+		} else {
+			// validate that watchDirs only has single element
+			if len(watchDirs) > 1 {
+				logger.WarnContext(ctx, "error setting watcher, expected single config folder if no file(s) are defined.")
+				return
+			}
 
-		for onlyKey := range watchDirs {
-			folderToWatch = onlyKey
-			break
+			for onlyKey := range watchDirs {
+				folderToWatch = onlyKey
+				break
+			}
 		}
 	}
 
@@ -264,7 +290,7 @@ func watchChanges(ctx context.Context, watchDirs map[string]bool, watchedFiles m
 		err := w.Add(dir)
 		if err != nil {
 			logger.WarnContext(ctx, fmt.Sprintf("Error adding path %s to watcher: %s", dir, err))
-			break
+			continue
 		}
 		logger.DebugContext(ctx, fmt.Sprintf("Added directory %s to watcher.", dir))
 	}
@@ -279,7 +305,7 @@ func watchChanges(ctx context.Context, watchDirs map[string]bool, watchedFiles m
 		logger.DebugContext(ctx, fmt.Sprintf("NFS polling enabled every %v", pollTickerSecond))
 
 		// Pre-populate lastSeen to avoid an initial spurious reload
-		_, _, err = scanWatchedFiles(watchingFolder, folderToWatch, watchedFiles, lastSeen)
+		_, _, err = scanWatchedFiles(watchingFolder, watchingRecursive, folderToWatch, watchedFiles, lastSeen)
 		if err != nil {
 			logger.WarnContext(ctx, err.Error())
 		}
@@ -299,7 +325,7 @@ func watchChanges(ctx context.Context, watchDirs map[string]bool, watchedFiles m
 			return
 		case <-pollTickerChan:
 			// Get files that are currently on disk
-			currentDiskFiles, changed, err := scanWatchedFiles(watchingFolder, folderToWatch, watchedFiles, lastSeen)
+			currentDiskFiles, changed, err := scanWatchedFiles(watchingFolder, watchingRecursive, folderToWatch, watchedFiles, lastSeen)
 			if err != nil {
 				logger.WarnContext(ctx, err.Error())
 				continue
@@ -345,8 +371,29 @@ func watchChanges(ctx context.Context, watchDirs map[string]bool, watchedFiles m
 			cleanedFilename := filepath.Clean(e.Name)
 			logger.DebugContext(ctx, fmt.Sprintf("%s event detected in %s", e.Op, cleanedFilename))
 
+			newSubdirYAML := false
+			if watchingRecursive && e.Has(fsnotify.Create) {
+				if info, statErr := os.Stat(cleanedFilename); statErr == nil && info.IsDir() {
+					_ = filepath.WalkDir(cleanedFilename, func(path string, d fs.DirEntry, walkErr error) error {
+						if walkErr != nil {
+							return nil
+						}
+						if d.IsDir() {
+							if addErr := w.Add(path); addErr != nil {
+								logger.WarnContext(ctx, fmt.Sprintf("Error adding path %s to watcher: %s", path, addErr))
+							} else {
+								logger.DebugContext(ctx, fmt.Sprintf("Added directory %s to watcher.", path))
+							}
+						} else if strings.HasSuffix(d.Name(), ".yaml") || strings.HasSuffix(d.Name(), ".yml") {
+							newSubdirYAML = true
+						}
+						return nil
+					})
+				}
+			}
+
 			folderChanged := watchingFolder &&
-				(strings.HasSuffix(cleanedFilename, ".yaml") || strings.HasSuffix(cleanedFilename, ".yml"))
+				(newSubdirYAML || strings.HasSuffix(cleanedFilename, ".yaml") || strings.HasSuffix(cleanedFilename, ".yml"))
 
 			if folderChanged || watchedFiles[cleanedFilename] {
 				// indicates the write event is on a relevant file
@@ -378,7 +425,7 @@ func watchChanges(ctx context.Context, watchDirs map[string]bool, watchedFiles m
 
 // resolveWatcherInputs returns the directories and files to watch, as absolute
 // paths.
-func resolveWatcherInputs(toolsFile string, toolsFiles []string, toolsFolder string, allowlistFile string) (map[string]bool, map[string]bool) {
+func resolveWatcherInputs(toolsFile string, toolsFiles []string, toolsFolder string, recursiveToolsFolder string, allowlistFile string) (map[string]bool, map[string]bool) {
 	var relevantFiles []string
 
 	// map for efficiently checking if a file is relevant
@@ -391,6 +438,18 @@ func resolveWatcherInputs(toolsFile string, toolsFiles []string, toolsFolder str
 		relevantFiles = toolsFiles
 	} else if toolsFolder != "" {
 		watchDirs[absPath(toolsFolder)] = true
+	} else if recursiveToolsFolder != "" {
+		absRoot := absPath(recursiveToolsFolder)
+		watchDirs[absRoot] = true
+		_ = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return nil
+			}
+			if d.IsDir() {
+				watchDirs[path] = true
+			}
+			return nil
+		})
 	} else if toolsFile != "" {
 		relevantFiles = []string{toolsFile}
 	} else if allowlistFile != "" {
@@ -540,7 +599,7 @@ func run(cmd *cobra.Command, opts *internal.ToolboxOptions) error {
 	}
 
 	if (isCustomConfigured || opts.AllowlistFile != "") && !opts.Cfg.DisableReload {
-		watchDirs, watchedFiles := resolveWatcherInputs(opts.Config, opts.Configs, opts.ConfigFolder, opts.AllowlistFile)
+		watchDirs, watchedFiles := resolveWatcherInputs(opts.Config, opts.Configs, opts.ConfigFolder, opts.RecursiveConfigFolder, opts.AllowlistFile)
 
 		// start watching the file(s) or folder for changes to trigger dynamic reloading
 		go watchChanges(ctx, watchDirs, watchedFiles, s, opts)

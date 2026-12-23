@@ -43,15 +43,16 @@ type IOStreams struct {
 
 // ToolboxOptions holds dependencies shared by all commands.
 type ToolboxOptions struct {
-	IOStreams       IOStreams
-	Logger          log.Logger
-	Cfg             server.ServerConfig
-	Config          string
-	Configs         []string
-	ConfigFolder    string
-	PrebuiltConfigs []string
-	AllowlistFile   string
-	VersionNum      string
+	IOStreams             IOStreams
+	Logger                log.Logger
+	Cfg                   server.ServerConfig
+	Config                string
+	Configs               []string
+	ConfigFolder          string
+	RecursiveConfigFolder string
+	PrebuiltConfigs       []string
+	AllowlistFile         string
+	VersionNum            string
 }
 
 // Option defines a function that modifies the ToolboxOptions struct.
@@ -170,7 +171,7 @@ func (opts *ToolboxOptions) Setup(ctx context.Context) (context.Context, func(co
 func (opts *ToolboxOptions) GetCustomConfigFiles(ctx context.Context) ([]string, bool, error) {
 	// Determine if Custom Files should be loaded
 	// Check for explicit custom flags
-	isCustomConfigured := opts.Config != "" || len(opts.Configs) > 0 || opts.ConfigFolder != ""
+	isCustomConfigured := opts.Config != "" || len(opts.Configs) > 0 || opts.ConfigFolder != "" || opts.RecursiveConfigFolder != ""
 
 	logger, err := util.LoggerFromContext(ctx)
 	if err != nil {
@@ -186,6 +187,9 @@ func (opts *ToolboxOptions) GetCustomConfigFiles(ctx context.Context) ([]string,
 		} else if opts.ConfigFolder != "" {
 			// Use tools-folder
 			allFiles, err := GetPathsFromConfigFolder(ctx, opts.ConfigFolder)
+			return allFiles, isCustomConfigured, err
+		} else if opts.RecursiveConfigFolder != "" {
+			allFiles, err := GetPathsFromRecursiveConfigFolder(ctx, opts.RecursiveConfigFolder)
 			return allFiles, isCustomConfigured, err
 		} else {
 			// use tools-file

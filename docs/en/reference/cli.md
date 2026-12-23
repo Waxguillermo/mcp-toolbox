@@ -11,7 +11,7 @@ description: >
 | Flag (Short) | Flag (Long)                | Description                                                                                                                                                               | Default     |
 |--------------|----------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------|
 | `-a`         | `--address`                | Address of the interface the server will listen on.                                                                                                                       | `127.0.0.1` |
-|              | `--allowlist-file`         | File path listing the tools to load from `--prebuilt` configurations. Tools that are not listed are not loaded, and groups are narrowed to the listed tools. The file is reloaded on change. Requires `--prebuilt` and cannot be used with `--config`, `--configs`, or `--config-folder`. See [Filtering Tools with an Allowlist](#filtering-tools-with-an-allowlist). |             |
+|              | `--allowlist-file`         | File path listing the tools to load from `--prebuilt` configurations. Tools that are not listed are not loaded, and groups are narrowed to the listed tools. The file is reloaded on change. Requires `--prebuilt` and cannot be used with `--config`, `--configs`, `--config-folder`, or `--recursive-config-folder`. See [Filtering Tools with an Allowlist](#filtering-tools-with-an-allowlist). |             |
 |              | `--disable-ext`            | Specifies MCP extension URIs disabled on this server.                                                                                                                     |             |
 |              | `--disable-extension-check` | Disable client extension capability checks in older MCP protocol versions.                                                                                                | `false`     |
 |              | `--disable-reload`         | Disables dynamic reloading config.                                                                                                                                        |             |
@@ -33,9 +33,10 @@ description: >
 |              | `--telemetry-otlp`         | Enable exporting using OpenTelemetry Protocol (OTLP) to the specified endpoint (e.g. 'http://127.0.0.1:4318')                                                             |             |
 |              | `--telemetry-service-name` | Sets the value of the service.name resource attribute for telemetry data.                                                                                                 | `toolbox`   |
 |              | `--sql-commenter`          | Prepend SQLCommenter-format comments (traceparent, server, tool.name, db.system.name, client metadata from `_meta["dev.mcp-toolbox/telemetry"]`) to executed SQL.         |             |
-|              | `--config`                 | File path specifying the tool configuration. Cannot be used with --configs or --config-folder.                                                                            |             |
-|              | `--configs`                | Multiple file paths specifying tool configurations. Files will be merged. Cannot be used with --config or --config-folder.                                                |             |
-|              | `--config-folder`          | Directory path containing YAML tool configuration files. All .yaml and .yml files in the directory will be loaded and merged. Cannot be used with --config or --configs.  |             |
+|              | `--config`                 | File path specifying the tool configuration. Cannot be used with `--configs`, `--config-folder`, or `--recursive-config-folder`.                                          |             |
+|              | `--configs`                | Multiple file paths specifying tool configurations. Files will be merged. Cannot be used with `--config`, `--config-folder`, or `--recursive-config-folder`.              |             |
+|              | `--config-folder`          | Directory path containing YAML tool configuration files. All `.yaml` and `.yml` files in the directory will be loaded and merged. Cannot be used with `--config`, `--configs`, or `--recursive-config-folder`. |             |
+|              | `--recursive-config-folder`| Directory path containing YAML tool configuration files. All `.yaml` and `.yml` files in the directory and its subdirectories will be loaded and merged. Cannot be used with `--config`, `--configs`, or `--config-folder`. |             |
 |              | `--ui`                     | Launches the Toolbox UI web server.                                                                                                                                       |             |
 |              | `--allowed-origins`        | Specifies a list of origins permitted to access this server for CORs access.                                                                                              | `*`         |
 |              | `--allowed-hosts`          | Specifies a list of hosts permitted to access this server to prevent DNS rebinding attacks.                                                                               | `*`         |
@@ -84,9 +85,10 @@ toolbox migrate --config <path>
 - `--config`: (Optional) Path to a configuration file to migrate. Defaults to `tools.yaml` when no other config flag is set.
 - `--configs`: (Optional) Comma-separated list of configuration files to migrate.
 - `--config-folder`: (Optional) Path to a folder whose `.yaml` and `.yml` files should be migrated.
+- `--recursive-config-folder`: (Optional) Path to a folder whose `.yaml` and `.yml` files (including subdirectories) should be migrated.
 - `--dry-run`: (Optional) Print the migrated configuration to stdout instead of writing it.
 
-`--config`, `--configs`, and `--config-folder` are mutually exclusive. Each file is rewritten in place, with the original kept alongside it with `.bak` appended (e.g., `tools.yaml.bak`); a file that needs no changes is left as is. Comments other than top-level ones are not preserved, so review the result before deleting the backup.
+`--config`, `--configs`, `--config-folder`, and `--recursive-config-folder` are mutually exclusive. Each file is rewritten in place, with the original kept alongside it with `.bak` appended (e.g., `tools.yaml.bak`); a file that needs no changes is left as is. Comments other than top-level ones are not preserved, so review the result before deleting the backup.
 
 </details>
 
@@ -241,7 +243,8 @@ The CLI supports multiple mutually exclusive ways to specify tool configurations
 
 **Directory:**
 
-- `--config-folder`: Directory containing YAML files to load and merge
+- `--config-folder`: Directory containing YAML files to load and merge (top-level only)
+- `--recursive-config-folder`: Directory containing YAML files to load and merge recursively across subdirectories
 
 **Prebuilt Configurations:**
 
@@ -252,7 +255,7 @@ The CLI supports multiple mutually exclusive ways to specify tool configurations
 {{< notice tip >}}
 The CLI enforces mutual exclusivity between configuration source flags,
 preventing simultaneous use of the file-based options ensuring only one of
-`--config`, `--configs`, or `--config-folder` is
+`--config`, `--configs`, `--config-folder`, or `--recursive-config-folder` is
 used at a time.
 {{< /notice >}}
 
@@ -260,7 +263,8 @@ used at a time.
 
 Use `--allowlist-file` with `--prebuilt` to load only a subset of tools from
 your prebuilt configurations. `--allowlist-file` requires `--prebuilt` and
-cannot be used with `--config`, `--configs`, or `--config-folder`. The file
+cannot be used with `--config`, `--configs`, `--config-folder`, or
+`--recursive-config-folder`. The file
 lists tool names under a single `tools` field. The default endpoint (`/mcp`) and
 named groups serve only the listed tools. Prompts, resources, and sources are
 loaded as usual.
